@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Live Link Viewer</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    />
+    <style>
+      html,
+      body,
+      #map {
+        height: 100%;
+        margin: 0;
+      }
+      #banner {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        background: #fff;
+        padding: 6px 10px;
+        border-radius: 8px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+        z-index: 999;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="banner">Connecting…</div>
+    <div id="map"></div>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+      (async () => {
+        const path = location.pathname.split("/");
+        const sid =
+          path[path.length - 1] ||
+          new URL(location.href).searchParams.get("sid");
+        const psk = location.hash.slice(1);
+        const api =
+          new URL(location.href).searchParams.get("api") || location.origin;
+        if (!sid || !psk || !api) {
+          document.getElementById("banner").innerText = "Invalid link";
+          return;
+        }
+
+        async function hmacHex(keyHex, msg) {
+          const bytes = new Uint8Array(
+            keyHex.match(/.{1,2}/g).map((b) => parseInt(b, 16))
+          );
+          const key = await crypto.subtle.importKey(
+            "raw",
+            bytes,
+            { name: "HMAC", hash: "SHA-256" },
+            false,
+            ["sign"]
+          );
+          const sig = await crypto.subtle.sign(
+            "HMAC",
+            key,
+            new TextEncoder().encode(msg)
+          );
+          return [...new Uint8Array(sig)]
+            .map((b) => b.toString(16).padStart(2, "0"))
+            .join("");
+        }
+
+        const map = L.map("map").setView([0, 0], 2);
+        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          maxZoom: 19,
+        }).addTo(map);
+        const marker = L.marker([0, 0]).addTo(map);
+
+        const ws = new WebSocket(
+          `${api.replace(/^http/, "ws")}/sub?sid=${sid}`
+        );
+        ws.onopen = async () => {
+          const nonce = crypto.getRandomValues(new Uint32Array(4)).join("-");
+          const ts = Date.now();
+          const base = `${sid}|${nonce}|${ts}`;
+          const mac = await hmacHex(psk, base);
+          ws.send(JSON.stringify({ sid, nonce, ts, mac }));
+          document.getElementById("banner").innerText = "Connected";
+        };
+        ws.onmessage = (ev) => {
+          try {
+            const { lat, lon, acc, ts } = JSON.parse(ev.data);
+            marker.setLatLng([lat, lon]);
+            map.setView([lat, lon], Math.max(map.getZoom(), 14));
+            document.getElementById("banner").innerText = `Live: ${new Date(
+              ts
+            ).toLocaleTimeString()} (±${acc | 0}m)`;
+          } catch {}
+        };
+        ws.onclose = () =>
+          (document.getElementById("banner").innerText = "Disconnected");
+      })();
+    </script>
+  </body>
+</html>
